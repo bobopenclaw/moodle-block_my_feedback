@@ -326,8 +326,7 @@ class block_my_feedback extends block_base {
                     $candidate->modulehelper,
                     $assess,
                     $candidate->feedbackduedate,
-                    $candidate->submissionduedate,
-                    $mod
+                    $candidate->submissionduedate
                 )
             ) {
                 continue;
@@ -355,15 +354,13 @@ class block_my_feedback extends block_base {
      * @param stdClass $assess
      * @param int $feedbackduedate
      * @param int $submissionduedate Preserve the existing submission-date visibility window.
-     * @param cm_info|null $mod Course module used to calculate marker allocation visibility.
      * @return bool
      */
     public function add_mod_data(
         module_helper $modulehelper,
         stdClass $assess,
         int $feedbackduedate,
-        int $submissionduedate = 0,
-        ?cm_info $mod = null
+        int $submissionduedate = 0
     ): bool {
         // Keep the old submission-date window, and include items whose feedback deadline is in range.
         if (!self::dates_in_range($submissionduedate, $feedbackduedate)) {
@@ -371,9 +368,7 @@ class block_my_feedback extends block_base {
         }
 
         // Check that mod has missing markings.
-        $assess->requiremarking = $mod
-            ? $this->count_required_marking($modulehelper, $mod)
-            : $modulehelper->count_missing_grades(markeronly: true);
+        $assess->requiremarking = $modulehelper->count_missing_grades(markeronly: true);
         if ($assess->requiremarking === 0) {
             return false;
         }
@@ -386,99 +381,6 @@ class block_my_feedback extends block_base {
 
         // Return template data.
         return true;
-    }
-
-    /**
-     * Count pending assignment submissions visible to this marker.
-     *
-     * With marker allocation enabled, include submissions allocated to the current user and
-     * submissions that have not yet been allocated. Do not include work allocated to another
-     * marker. Other activity types retain the Feedback Tracker helper's marker-only behavior.
-     *
-     * @param module_helper $modulehelper
-     * @param cm_info $mod
-     * @return int
-     */
-    private function count_required_marking(module_helper $modulehelper, cm_info $mod): int {
-        global $CFG, $DB, $USER;
-
-        if ($mod->modname !== 'assign') {
-            return $modulehelper->count_missing_grades(markeronly: true);
-        }
-
-        $markingallocation = $DB->get_field('assign', 'markingallocation', ['id' => $mod->instance]);
-        if (empty($markingallocation)) {
-            return $modulehelper->count_missing_grades();
-        }
-
-        $submissions = $modulehelper->get_module_submissions();
-        if (!$submissions) {
-            return 0;
-        }
-
-        $assignment = new assign($mod->context, $mod, $mod->course);
-        $allocationbyuser = [];
-        $submitterids = array_unique(array_map(static fn($submission) => (int) $submission->userid, $submissions));
-        [$usersql, $userparams] = $DB->get_in_or_equal($submitterids, SQL_PARAMS_NAMED, 'submitter');
-        $userparams['assignmentid'] = $mod->instance;
-
-        // Moodle 5.2+ stores allocated markers in a separate table; earlier versions use user flags.
-        if ($CFG->branch >= 502) {
-            $allocations = $DB->get_records_sql(
-                "SELECT student AS userid, marker AS markerid
-                   FROM {assign_allocated_marker}
-                  WHERE assignment = :assignmentid AND student $usersql",
-                $userparams
-            );
-        } else {
-            $allocations = $DB->get_records_sql(
-                "SELECT userid, allocatedmarker AS markerid
-                   FROM {assign_user_flags}
-                  WHERE assignment = :assignmentid AND userid $usersql",
-                $userparams
-            );
-        }
-        foreach ($allocations as $allocation) {
-            $allocationbyuser[(int) $allocation->userid] = (int) $allocation->markerid;
-        }
-
-        $teamsubmission = !empty($assignment->get_instance()->teamsubmission);
-        $membercache = [];
-        $count = 0;
-        foreach ($submissions as $submission) {
-            $submitterid = (int) $submission->userid;
-            if ($teamsubmission) {
-                $groupid = (int) $submission->groupid;
-                if ($groupid === 0) {
-                    $members = [$submitterid];
-                } else if (!array_key_exists($groupid, $membercache)) {
-                    $membercache[$groupid] = array_keys(groups_get_members($groupid, 'u.id'));
-                    $members = $membercache[$groupid];
-                } else {
-                    $members = $membercache[$groupid];
-                }
-                if (!$members) {
-                    continue;
-                }
-            } else {
-                $members = [$submitterid];
-            }
-
-            // Match Feedback Tracker's assignment rule: any graded member marks the submission/group.
-            foreach ($members as $memberid) {
-                $grade = $assignment->get_user_grade((int) $memberid, false);
-                if ($grade && $grade->grader > 0) {
-                    continue 2;
-                }
-            }
-
-            $markerid = $allocationbyuser[$submitterid] ?? 0;
-            if ($markerid === 0 || $markerid === (int) $USER->id) {
-                $count++;
-            }
-        }
-
-        return $count;
     }
 
     /**
